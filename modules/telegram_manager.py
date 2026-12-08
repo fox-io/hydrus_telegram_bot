@@ -155,6 +155,7 @@ class TelegramManager:
         adapter = HTTPAdapter(max_retries=retry_strategy)
         self.polling_session.mount("https://", adapter)
         self.polling_session.mount("http://", adapter)
+        self._pending_comments = {}
         self.apply_imagemagick_limits()
         self.logger.debug('Telegram Module initialized.')
 
@@ -557,7 +558,7 @@ class TelegramManager:
             path (str): The path to the image file, used for logging.
 
         Returns:
-            bool: True if the image was sent successfully, False otherwise.
+            int | None: The sent message's ID on success, None on failure.
 
         Note:
             Fields are posted as multipart form data rather than appended to the
@@ -585,48 +586,96 @@ class TelegramManager:
                     self.logger.error(f"{path} failed to send. Telegram API returned {sent_file.status_code} - {sent_file.text}")
                     if 400 <= sent_file.status_code < 500:
                         self.send_message(f"❌ Image failed to send (Client Error): `{path}`\nStatus: {sent_file.status_code}")
-                        return False
+                        return None
 
                     if attempt == max_retries - 1:
                         self.send_message(f"❌ Image failed to send after {max_retries} attempts: `{path}`\nStatus: {sent_file.status_code}")
-                        return False
+                        return None
                     continue
 
                 content_type = sent_file.headers.get('Content-Type', '')
                 response_json = sent_file.json() if 'application/json' in content_type else {}
 
                 if response_json.get("ok"):
-                    self.logger.debug("Image sent successfully.")
-                    return True
+                    message_id = response_json.get("result", {}).get("message_id")
+                    self.logger.debug(f"Image sent successfully (message_id={message_id}).")
+                    return message_id
                 else:
                     self.logger.error(f"{path} failed to send. Response: {response_json}")
                     if attempt == max_retries - 1:
                         self.send_message(f"❌ Image failed to send after {max_retries} attempts: `{path}`\nResponse: {response_json.get('description', 'Unknown error')}")
-                        return False
+                        return None
 
             except requests.exceptions.ReadTimeout:
                 # A read timeout on a POST upload means the request likely reached
                 # Telegram — retrying would cause a duplicate post.
                 self.logger.warning(f"Read timeout sending {path} (attempt {attempt + 1}/{max_retries}). "
                                     "Treating as possible success to avoid duplicate posts.")
-                return True
+                return -1
 
             except requests.exceptions.ConnectionError as e:
                 # Connection never reached Telegram — safe to retry.
                 self.logger.error(f"Could not communicate with the Telegram bot (attempt {attempt + 1}/{max_retries}): {self._redact_token(e)}")
                 if attempt == max_retries - 1:
                     self.send_message(f"❌ Network error sending image after {max_retries} attempts: `{path}`\nError: {type(e).__name__}")
-                    return False
+                    return None
                 time.sleep(2 ** attempt)
 
             except requests.exceptions.RequestException as e:
                 self.logger.error(f"Could not communicate with the Telegram bot (attempt {attempt + 1}/{max_retries}): {self._redact_token(e)}")
                 if attempt == max_retries - 1:
                     self.send_message(f"❌ Network error sending image after {max_retries} attempts: `{path}`\nError: {type(e).__name__}")
-                    return False
+                    return None
                 time.sleep(2 ** attempt)
 
-        return False
+        return None
+
+    def enqueue_source_comment(self, channel_message_id: int, path: str):
+        """
+        Schedules a source file to be posted as a comment once the polling
+        loop sees the auto-forwarded copy of the channel post.
+
+        Reads the file into memory so it survives queue cleanup.
+
+        Args:
+            channel_message_id (int): The message ID of the channel post.
+            path (str): Path to the source file to upload.
+        """
+        try:
+            with open(path, 'rb') as f:
+                file_data = f.read()
+        except OSError as e:
+            self.logger.warning(f"Could not read source file for comment: {e}")
+            return
+        filename = os.path.basename(path)
+        self._pending_comments[channel_message_id] = (filename, file_data)
+        self.logger.debug(f"Queued source comment for channel message {channel_message_id}.")
+
+    def _post_source_comment(self, discussion_group_id: int, discussion_message_id: int,
+                             channel_message_id: int, filename: str, file_data: bytes):
+        """
+        Posts a source file as a reply to a forwarded message in the
+        discussion group, so it appears as a comment on the channel post.
+        """
+        url = self.build_telegram_api_url('sendDocument', '')
+        fields = {
+            'chat_id': str(discussion_group_id),
+            'reply_to_message_id': str(discussion_message_id),
+            'caption': 'Source file',
+        }
+        try:
+            resp = requests.post(url, data=fields,
+                                 files={'document': (filename, file_data)}, timeout=30)
+            if resp.status_code == 200:
+                resp_json = resp.json()
+                if resp_json.get('ok'):
+                    self.logger.debug(f"Source file posted as comment for message {channel_message_id}.")
+                    return
+                self.logger.warning(f"Comment post returned ok=false: {resp_json}")
+            else:
+                self.logger.warning(f"Comment post failed ({resp.status_code}): {resp.text}")
+        except requests.exceptions.RequestException as e:
+            self.logger.warning(f"Could not post source comment: {self._redact_token(e)}")
 
     def process_incoming_message(self, message: dict):
         """
@@ -672,6 +721,19 @@ class TelegramManager:
                         offset = update['update_id'] + 1
                         message = update.get('message')
                         if message:
+                            # Check for auto-forwarded channel posts that have
+                            # a pending source-file comment.
+                            if (message.get('is_automatic_forward')
+                                    and self._pending_comments):
+                                fwd_msg_id = message.get('forward_from_message_id')
+                                pending = self._pending_comments.pop(fwd_msg_id, None)
+                                if pending:
+                                    filename, file_data = pending
+                                    discussion_id = message['chat']['id']
+                                    disc_msg_id = message['message_id']
+                                    self._post_source_comment(
+                                        discussion_id, disc_msg_id, fwd_msg_id,
+                                        filename, file_data)
                             self.process_incoming_message(message)
                     consecutive_timeouts = 0
                     consecutive_errors = 0

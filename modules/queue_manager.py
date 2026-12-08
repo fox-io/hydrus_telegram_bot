@@ -722,7 +722,8 @@ class QueueManager:
             fields['parse_mode'] = 'html'
 
             # Post the image to Telegram.
-            success = self.telegram.send_image(api_method, fields, telegram_file, path)
+            message_id = self.telegram.send_image(api_method, fields, telegram_file, path)
+            success = message_id is not None
         except (OSError, subprocess.SubprocessError) as e:
             # A missing file, a failed conversion or an ffmpeg timeout is a property of
             # this file, not of the run. Counting it as a send failure lets an unusable
@@ -742,6 +743,10 @@ class QueueManager:
 
         # Only delete the image from disk and queue if it was sent successfully.
         if success:
+            # Post the original source file as a comment in the discussion group.
+            if (self.config.telegram_discussion_group
+                    and isinstance(message_id, int) and message_id > 0):
+                self.telegram.enqueue_source_comment(message_id, path)
             self.delete_from_queue(path, index)
             return True
 

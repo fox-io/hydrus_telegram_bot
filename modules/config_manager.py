@@ -109,6 +109,7 @@ class ConfigModel(BaseModel):
 
     telegram_access_token: str = Field(..., min_length=1, title='Telegram Bot Access Token', description='The Telegram bot access token.')
     telegram_channel: int = Field(..., title='Telegram Channel ID', description='The Telegram channel ID.')
+    telegram_discussion_group: int | None = Field(None, title='Telegram Discussion Group ID', description='The linked discussion group chat ID. When set, the bot posts the full-resolution source file as a comment on each channel post.')
     telegram_bot_id: int = Field(..., title='Telegram Bot ID', description='The Telegram bot ID.')
     hydrus_api_key: str = Field(..., min_length=1, title='Hydrus API Key', description='The Hydrus API key.')
     queue_tag: str = Field(..., min_length=1, title='Queue Tag', description='The tag to use for searching Hydrus for files to queue.')
