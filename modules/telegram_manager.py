@@ -367,7 +367,10 @@ class TelegramManager:
         elif 'bsky.app' in link.netloc:
             bsky_match = re.search(r'/profile/([^/]+)', link.path)
             if bsky_match:
-                label = f'Bluesky ({bsky_match.group(1)})'
+                handle = bsky_match.group(1)
+                if handle.startswith('did:'):
+                    handle = self._resolve_bsky_handle(handle) or handle
+                label = f'Bluesky ({handle})'
             else:
                 label = 'Bluesky'
         elif 'reddit' in link.netloc:
@@ -379,6 +382,20 @@ class TelegramManager:
                 label = label[4:]
 
         return label, skip
+
+    def _resolve_bsky_handle(self, did: str) -> str | None:
+        """
+        Resolves a Bluesky DID to a human-readable handle via the public API.
+        """
+        try:
+            resp = requests.get(
+                'https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile',
+                params={'actor': did}, timeout=5)
+            if resp.status_code == 200:
+                return resp.json().get('handle')
+        except requests.exceptions.RequestException:
+            pass
+        return None
 
     def build_sauce_links(self, sauce: str) -> str:
         """
