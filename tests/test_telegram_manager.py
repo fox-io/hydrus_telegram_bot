@@ -15,6 +15,7 @@ sys.modules['wand'] = MagicMock()
 sys.modules['wand.image'] = MagicMock()
 sys.modules['wand.resource'] = MagicMock()
 
+from modules.sauces import SauceRegistry
 from modules.telegram_manager import (
     TelegramManager,
     imagemagick_limits,
@@ -36,6 +37,9 @@ class TestGetMessageMarkup(unittest.TestCase):
         self.manager = TelegramManager(None)
         self.manager.logger = MagicMock()
         self.manager.config = MagicMock()
+        self.manager._notified_sauce_hosts = set()
+        self.manager.sauce_registry = SauceRegistry()
+        self.manager.sauce_registry.load_all()
 
     def test_special_characters_are_left_unencoded(self):
         """The caption is a value, so &, < and > travel through verbatim."""
@@ -313,6 +317,9 @@ class TestBuildSauceLinks(unittest.TestCase):
         self.manager = TelegramManager(None)
         self.manager.logger = MagicMock()
         self.manager.config = MagicMock()
+        self.manager._notified_sauce_hosts = set()
+        self.manager.sauce_registry = SauceRegistry()
+        self.manager.sauce_registry.load_all()
 
     def test_none_returns_empty(self):
         self.assertEqual('', self.manager.build_sauce_links(None))

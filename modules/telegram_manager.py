@@ -7,6 +7,8 @@ import time
 from urllib.parse import urlparse
 
 import requests
+
+from modules.sauces import SauceRegistry
 from requests.adapters import HTTPAdapter
 from requests.exceptions import ConnectionError, ReadTimeout, RequestException
 from urllib3.util.retry import Retry
@@ -123,8 +125,6 @@ class TelegramManager:
         send_message(message): Sends a message to all admin users.
         send_image(api_call, image, path): Attempt to send the image to our Telegram bot.
     """
-    subreddit_regex = "/(r/[a-z0-9][_a-z0-9]{2,20})/"
-
     def __init__(self, config):
         """
         Initializes the TelegramManager object.
@@ -156,6 +156,9 @@ class TelegramManager:
         self.polling_session.mount("https://", adapter)
         self.polling_session.mount("http://", adapter)
         self._pending_comments = {}
+        self._notified_sauce_hosts = set()
+        self.sauce_registry = SauceRegistry()
+        self.sauce_registry.load_all()
         self.apply_imagemagick_limits()
         self.logger.debug('Telegram Module initialized.')
 
@@ -330,6 +333,10 @@ class TelegramManager:
         """
         Returns a display label and whether to skip this URL.
 
+        Delegates to the sauce module registry. URLs that no module
+        handles fall through to a generic label derived from the hostname,
+        and an admin notification is sent once per unhandled host.
+
         Args:
             link (ParseResult): A parsed URL.
 
@@ -337,65 +344,23 @@ class TelegramManager:
             tuple: (label, skip) where label is the display name and skip is
                    True if the link should be omitted entirely.
         """
-        skip = False
+        url = link.geturl()
+        mod = self.sauce_registry.find(url)
+        if mod:
+            return mod.label_for_url(link)
 
-        if 'furaffinity' in link.netloc:
-            label = 'Furaffinity'
-            if 'user' in link.path:
-                skip = True
-            else:
-                fa_user_match = re.search(r'/(?:gallery|scraps|favorites|journals)/([^/]+)', link.path)
-                if fa_user_match:
-                    label = f'Furaffinity ({fa_user_match.group(1)})'
-                fa_url = link.geturl()
-                try:
-                    response = requests.get(fa_url, timeout=10)
-                    if "The submission you are trying to find is not in our database." in response.text:
-                        skip = True
-                except requests.exceptions.RequestException as e:
-                    self.logger.error(f"An error occurred when checking the Furaffinity link: {e}")
-        elif 'e621' in link.netloc:
-            label = 'e621'
-        elif 'patreon' in link.netloc:
-            label = 'Patreon'
-        elif link.netloc in ('x.com', 'www.x.com', 'twitter.com', 'www.twitter.com'):
-            twitter_match = re.search(r'/([^/]+?)(?:/|$)', link.path)
-            if twitter_match and twitter_match.group(1) not in ('i', 'search', 'explore', 'home', 'hashtag', 'settings', 'messages', 'notifications'):
-                label = f'Twitter/X ({twitter_match.group(1)})'
-            else:
-                label = 'Twitter/X'
-        elif 'bsky.app' in link.netloc:
-            bsky_match = re.search(r'/profile/([^/]+)', link.path)
-            if bsky_match:
-                handle = bsky_match.group(1)
-                if handle.startswith('did:'):
-                    handle = self._resolve_bsky_handle(handle) or handle
-                label = f'Bluesky ({handle})'
-            else:
-                label = 'Bluesky'
-        elif 'reddit' in link.netloc:
-            subreddit_match = re.search(self.subreddit_regex, link.geturl(), re.IGNORECASE)
-            label = 'Reddit (' + subreddit_match.group(1) + ')' if subreddit_match else 'Reddit'
-        else:
-            label = link.netloc
-            if label.startswith('www.'):
-                label = label[4:]
+        label = link.netloc
+        if label.startswith('www.'):
+            label = label[4:]
 
-        return label, skip
+        host = label.lower()
+        if host not in self._notified_sauce_hosts:
+            self._notified_sauce_hosts.add(host)
+            self.send_message(
+                f"⚠️ Unhandled sauce type: `{self.escape_html(url)}`\n"
+                f"No sauce module matches host `{self.escape_html(host)}`.")
 
-    def _resolve_bsky_handle(self, did: str) -> str | None:
-        """
-        Resolves a Bluesky DID to a human-readable handle via the public API.
-        """
-        try:
-            resp = requests.get(
-                'https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile',
-                params={'actor': did}, timeout=5)
-            if resp.status_code == 200:
-                return resp.json().get('handle')
-        except requests.exceptions.RequestException:
-            pass
-        return None
+        return label, False
 
     def build_sauce_links(self, sauce: str) -> str:
         """

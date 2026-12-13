@@ -190,6 +190,72 @@ so a leftover `bot.lock` never blocks a restart.
 - Tag extraction is fragile: the code expects `downloader_tags['storage_tags']['0']` to exist. If downloader tool output changes, metadata extraction will produce empty `creator/title/character` fields.
 - Media size/dimensions: `TelegramManager.reduce_image_size()` enforces `max_image_dimension` and `max_file_size` from `config.json`.
 
+## Sauce modules
+
+Source-link ("sauce") handling is modular. Each supported platform has its own
+file in `modules/sauces/`, and the bot discovers them automatically on startup.
+
+### Built-in modules
+
+| Module | File | Matches |
+|---|---|---|
+| Bluesky | `bluesky.py` | `bsky.app` — resolves DID-based profile URLs to handles |
+| e621 | `e621.py` | `e621.net` |
+| Furaffinity | `furaffinity.py` | `furaffinity.net` — extracts usernames, detects dead links |
+| Patreon | `patreon.py` | `patreon.com` |
+| Reddit | `reddit.py` | `reddit.com` — extracts subreddit names |
+| Twitter/X | `twitter.py` | `x.com`, `twitter.com` — extracts usernames |
+
+Unrecognised sauce URLs fall through to a plain domain-name label and trigger a
+one-time admin notification so you know a new module is needed.
+
+### Adding a new sauce module
+
+Create a new `.py` file in `modules/sauces/`. No other files need changing.
+
+```python
+# modules/sauces/inkbunny.py
+from urllib.parse import ParseResult
+
+from modules.sauces import SauceModule
+
+
+class InkbunnySauce(SauceModule):
+    # Unique name — the bot rejects duplicates on startup.
+    name = 'inkbunny'
+
+    # One or more regexes matched against the full URL.
+    url_patterns = [r'inkbunny\.net']
+
+    def label_for_url(self, link: ParseResult) -> tuple[str, bool]:
+        """Return (display_label, skip).
+
+        Args:
+            link: The parsed URL that matched one of this module's patterns.
+
+        Returns:
+            A two-element tuple:
+            - label: the text shown to the user (e.g. "Inkbunny (artist)").
+            - skip:  True to omit this link entirely (e.g. it is a dead page
+                     or a user profile rather than a submission).
+        """
+        return 'Inkbunny', False
+```
+
+**Rules:**
+
+- The class must extend `SauceModule` and set `name` and `url_patterns`.
+- `name` must be unique across all modules. If two modules share a name, the
+  second one is skipped and a warning is logged.
+- `url_patterns` is a list of regex strings. The bot calls `re.search(pattern, url)`
+  against the full URL, so anchor with `://` or `\.` to avoid false positives.
+- `label_for_url` receives a `urllib.parse.ParseResult`. Return a `(label, skip)`
+  tuple. Set `skip=True` to suppress the link (dead page, profile-only URL, etc.).
+- The module may make network requests (see `bluesky.py` and `furaffinity.py` for
+  examples), but keep timeouts short — this runs in the posting path.
+- Drop the file in `modules/sauces/` and restart the bot. No registration or
+  config changes are needed.
+
 ## Code change examples
 
 - To change posting frequency: edit `config/config.json` -> `delay` (minutes). `ScheduleManager` will schedule next runs using that value.
