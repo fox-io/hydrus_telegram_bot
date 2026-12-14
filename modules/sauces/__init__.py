@@ -4,7 +4,6 @@ import pathlib
 import re
 from urllib.parse import ParseResult
 
-
 logger = logging.getLogger('SAU')
 
 

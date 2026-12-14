@@ -2,18 +2,16 @@ import html
 import math
 import os
 import pathlib
-import re
 import time
 from urllib.parse import urlparse
 
 import requests
-
-from modules.sauces import SauceRegistry
 from requests.adapters import HTTPAdapter
 from requests.exceptions import ConnectionError, ReadTimeout, RequestException
 from urllib3.util.retry import Retry
 
 from modules.log_manager import LogManager
+from modules.sauces import SauceRegistry
 
 #: Directory holding the bundled ImageMagick policy.xml, relative to this file.
 POLICY_DIR = pathlib.Path(__file__).resolve().parent.parent / "config" / "magick"
